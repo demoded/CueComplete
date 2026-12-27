@@ -58,22 +58,16 @@ class Program
 
             if (string.IsNullOrEmpty(targetDirectory))
             {
-                var openDialog = new OpenDialog("Select Directory", "Choose a directory containing .cue files")
-                {
-                    CanChooseFiles = false,
-                    CanChooseDirectories = true,
-                    AllowsMultipleSelection = false
-                };
+                var openDialog = CreateDirectoryOpenDialog();
 
                 Application.Run(openDialog, HandleUiException);
 
-                if (openDialog.Canceled)
+                targetDirectory = ResolveSelectedDirectory(openDialog);
+                if (string.IsNullOrEmpty(targetDirectory))
                 {
                     Application.Shutdown();
                     return;
                 }
-
-                targetDirectory = openDialog.FilePath.ToString();
             }
 
             if (!Directory.Exists(targetDirectory))
@@ -101,5 +95,176 @@ class Program
             try { File.AppendAllText("crash.log", $"[{DateTime.Now:O}] Fatal Application Exception: {ex}\n"); } catch { }
             Console.WriteLine("A fatal error occurred. Please check crash.log for details.");
         }
+    }
+
+    internal sealed class DirectoryOpenDialog : OpenDialog
+    {
+        public bool Confirmed { get; private set; }
+        public new bool Canceled => !Confirmed;
+        public string? SelectedDirectory { get; private set; }
+
+        public DirectoryOpenDialog(string? initialDirectory = null)
+            : base(
+                "Select Directory",
+                "Choose a directory containing .cue files",
+                null,
+                OpenMode.Directory)
+        {
+            CanChooseFiles = false;
+            CanChooseDirectories = true;
+            AllowsMultipleSelection = false;
+
+            if (!string.IsNullOrWhiteSpace(initialDirectory) && Directory.Exists(initialDirectory))
+            {
+                DirectoryPath = initialDirectory;
+            }
+
+            var views = EnumerateViews(this).ToList();
+            var openButton = views.OfType<Button>().FirstOrDefault(b => b.IsDefault);
+            var cancelButton = views.OfType<Button>().FirstOrDefault(b => !b.IsDefault);
+            var nameEntry = FindOpenNameTextField(views);
+            var dirListView = views.FirstOrDefault(v => v.GetType().Name == "DirListView");
+
+            if (openButton != null)
+            {
+                openButton.Clicked += () =>
+                {
+                    var candidate = ResolveCandidateDirectory(nameEntry?.Text?.ToString());
+                    if (!string.IsNullOrWhiteSpace(candidate) && Directory.Exists(candidate))
+                    {
+                        SelectedDirectory = candidate;
+                        Confirmed = true;
+                        Application.RequestStop(this);
+                    }
+                };
+            }
+
+            if (cancelButton != null)
+            {
+                cancelButton.Clicked += () =>
+                {
+                    SelectedDirectory = null;
+                    Confirmed = false;
+                    Application.RequestStop(this);
+                };
+            }
+
+            if (dirListView != null)
+            {
+                bool allowNativeEnter = false;
+                dirListView.KeyPress += args =>
+                {
+                    var key = args.KeyEvent.Key;
+                    if (key == Key.Enter && !allowNativeEnter)
+                    {
+                        openButton?.OnClicked();
+                        args.Handled = true;
+                    }
+                    else if (key == Key.CursorRight)
+                    {
+                        allowNativeEnter = true;
+                        try
+                        {
+                            dirListView.ProcessKey(new KeyEvent(Key.Enter, new KeyModifiers()));
+                        }
+                        finally
+                        {
+                            allowNativeEnter = false;
+                        }
+                        args.Handled = true;
+                    }
+                    else if (key == Key.CursorLeft)
+                    {
+                        var current = DirectoryPath?.ToString();
+                        var parent = !string.IsNullOrWhiteSpace(current) ? Directory.GetParent(current)?.FullName : null;
+                        if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
+                        {
+                            DirectoryPath = parent;
+                            args.Handled = true;
+                        }
+                    }
+                };
+            }
+        }
+
+        private string? ResolveCandidateDirectory(string? nameText)
+        {
+            var currentDir = DirectoryPath?.ToString();
+            if (!string.IsNullOrWhiteSpace(nameText))
+            {
+                var trimmed = nameText.Trim();
+                var combined = Path.IsPathRooted(trimmed) || string.IsNullOrWhiteSpace(currentDir)
+                    ? trimmed
+                    : Path.Combine(currentDir, trimmed);
+
+                if (Directory.Exists(combined))
+                    return Path.GetFullPath(combined);
+            }
+
+            var filePath = FilePath?.ToString();
+            if (!string.IsNullOrWhiteSpace(filePath) && Directory.Exists(filePath))
+                return Path.GetFullPath(filePath);
+
+            if (!string.IsNullOrWhiteSpace(currentDir) && Directory.Exists(currentDir))
+                return Path.GetFullPath(currentDir);
+
+            return null;
+        }
+
+        private static TextField? FindOpenNameTextField(List<View> views)
+        {
+            for (int i = 0; i < views.Count - 1; i++)
+            {
+                if (views[i] is Label label &&
+                    label.Text.ToString()!.StartsWith("Open", StringComparison.OrdinalIgnoreCase) &&
+                    views[i + 1] is TextField tf)
+                {
+                    return tf;
+                }
+            }
+            return null;
+        }
+
+        private static IEnumerable<View> EnumerateViews(View root)
+        {
+            yield return root;
+            foreach (var sub in root.Subviews)
+            {
+                foreach (var child in EnumerateViews(sub))
+                {
+                    yield return child;
+                }
+            }
+        }
+    }
+
+    internal static DirectoryOpenDialog CreateDirectoryOpenDialog(string? initialDirectory = null)
+    {
+        return new DirectoryOpenDialog(initialDirectory);
+    }
+
+    internal static string? ResolveSelectedDirectory(OpenDialog openDialog)
+    {
+        if (openDialog is DirectoryOpenDialog directoryDialog)
+        {
+            return directoryDialog.Confirmed ? directoryDialog.SelectedDirectory : null;
+        }
+
+        if (openDialog.Canceled)
+            return null;
+
+        var firstFilePath = openDialog.FilePaths?.FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(firstFilePath) && Directory.Exists(firstFilePath))
+            return firstFilePath;
+
+        var filePath = openDialog.FilePath?.ToString();
+        if (!string.IsNullOrWhiteSpace(filePath) && Directory.Exists(filePath))
+            return filePath;
+
+        var directoryPath = openDialog.DirectoryPath?.ToString();
+        if (!string.IsNullOrWhiteSpace(directoryPath) && Directory.Exists(directoryPath))
+            return directoryPath;
+
+        return firstFilePath ?? filePath ?? directoryPath;
     }
 }

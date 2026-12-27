@@ -5,6 +5,7 @@ using Xunit;
 
 namespace CueComplete.Tests;
 
+[Collection("TerminalGui")]
 public class MainWindowTests
 {
     [Fact]
