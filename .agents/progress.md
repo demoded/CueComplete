@@ -541,3 +541,18 @@
 - Updated [`UI/MainWindow.cs`](file:///D:/git/CueComplete/UI/MainWindow.cs) to set `Title = $"CueComplete v{MusicBrainzProvider.GetAppVersion()}";` (currently `CueComplete v1.5.0`).
 - Added `MainWindow_Title_IncludesVersionNumber` test in [`CueComplete.Tests/MainWindowTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/MainWindowTests.cs).
 - Verified all 213 unit tests pass via `dotnet test --nologo` (0 failed, 0 warnings).
+
+### [2026-12-27 16:13] Fix Start Folder Selection in OpenDialog (#25)
+- Added plan [`plan 20261227T1607.md`](file:///D:/git/CueComplete/.agents/plan%2020261227T1607.md).
+- Confirmed via `FakeDriver` test that `Terminal.Gui` 1.17.1's `OpenDialog` does not close on `[Select folder]` when the `Open:` text field is empty (even with `OpenMode.Directory`, `CanChooseFiles = false`, `CanChooseDirectories = true`), and `DirListView` swallows `Key.Enter` on launch.
+- Added `DirectoryOpenDialog` (subclassing `OpenDialog` with `OpenMode.Directory`), `CreateDirectoryOpenDialog`, and `ResolveSelectedDirectory` in [`Program.cs`](file:///D:/git/CueComplete/Program.cs):
+  - Wires `[Select folder]` to resolve `Open:` (if valid directory), `FilePath`, or `DirectoryPath`, mark `Confirmed = true`, and call `Application.RequestStop(this)`.
+  - Wires `[Cancel]` to mark `Confirmed = false` and stop the dialog.
+  - Configures `DirListView` (located by type name since it inherits from `View`, not `ListView`) so `Enter` triggers `[Select folder]`, `Right` enters the highlighted folder using `DirListView`'s native directory-entry handler (re-entrancy guarded), and `Left` moves to the parent directory.
+- Added [`CueComplete.Tests/OpenDialogTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/OpenDialogTests.cs) with 5 tests covering `[Select folder]`, subfolder entry, `[Cancel]`, default `Enter`, and `Down`/`Right`/`Left`/`Enter` navigation.
+- Added `[Collection("TerminalGui")]` to `MainWindowTests` and `OpenDialogTests` so tests using `Terminal.Gui`'s static `Application` state do not run in parallel.
+- Verified all 218 unit tests pass via `dotnet test --nologo` (0 failed, 0 warnings).
+
+### [2026-12-27 16:13] Build and Publish Single-File Release
+- Built Release configuration via `dotnet build -c Release --nologo` (0 warnings, 0 errors).
+- Published single-file self-contained `win-x64` executable via `dotnet publish -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true --nologo` to [`bin/Release/net11.0/win-x64/publish/`](file:///D:/git/CueComplete/bin/Release/net11.0/win-x64/publish/).
