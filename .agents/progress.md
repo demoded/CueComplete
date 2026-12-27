@@ -494,3 +494,44 @@
 
 
 
+
+### [2026-12-27 12:32] Improve MusicBrainz User-Agent, Rate Limiting, and 503 Retry Handling
+- Added plan [`plan 20261227T1227.md`](file:///D:/git/CueComplete/.agents/plan%2020261227T1227.md).
+- Updated [`CueComplete.csproj`](file:///D:/git/CueComplete/CueComplete.csproj) to expose internals to `CueComplete.Tests`.
+- Updated [`Program.cs`](file:///D:/git/CueComplete/Program.cs) to read `MUSICBRAINZ_CONTACT` from environment (loaded from `~/.env`) and pass it to `MetadataService`.
+- Updated [`Core/MetadataService.cs`](file:///D:/git/CueComplete/Core/MetadataService.cs) to accept optional `musicBrainzContact` parameter and forward it to `MusicBrainzProvider`.
+- Updated [`Core/Metadata/MusicBrainzProvider.cs`](file:///D:/git/CueComplete/Core/Metadata/MusicBrainzProvider.cs):
+  - Set `User-Agent` on both `_mbClient` and `_httpClient` using assembly version (`CueComplete/<version>`) and normalized contact (`MUSICBRAINZ_CONTACT`, prefixing bare emails with `mailto:`, defaulting to `https://github.com/demoded/CueComplete`).
+  - Added shared post-completion rate limiter (`SemaphoreSlim`, minimum `1.1s` after each completed response, including failures) covering both `_mbClient` calls and FreeDB `_httpClient` lookups.
+  - Added HTTP 503 retry with exponential backoff (`2s`, `4s`, `8s`, max 3 retries) honoring `Retry-After` headers (capped at `30s`) across `MetaBrainz.Common.HttpError` (including inner exceptions), `HttpRequestException`, and FreeDB `HttpResponseMessage` responses (with fresh `HttpRequestMessage` per attempt and disposal of retried responses).
+  - Routed all MusicBrainz lookups/searches (`LookupDiscIdAsync`, `FindReleasesAsync`, `LookupReleaseAsync`) and FreeDB lookups through the shared helper, with consistent error handling/logging on Barcode and Album queries.
+- Added [`CueComplete.Tests/MusicBrainzProviderTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/MusicBrainzProviderTests.cs) with 17 unit tests (202 total).
+- Verified all 202 unit tests pass via `dotnet test --nologo`.
+
+### [2026-12-27 14:36] Build and Publish Single-File Release
+- Built Release configuration via `dotnet build -c Release --nologo` (0 warnings, 0 errors).
+- Published single-file self-contained `win-x64` executable via `dotnet publish -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true --nologo` to [`bin/Release/net11.0/win-x64/publish/`](file:///D:/git/CueComplete/bin/Release/net11.0/win-x64/publish/).
+
+### [2026-12-27 15:20] Reorder MusicBrainz Search, Fix DiscID/TOC Lookup, and Add Progress Attempt Counter
+- Added plan [`plan 20261227T1515.md`](file:///D:/git/CueComplete/.agents/plan%2020261227T1515.md).
+- Added `int[]? MusicBrainzToc` to [`Core/Models.cs`](file:///D:/git/CueComplete/Core/Models.cs), added `DiscIdCalculator.BuildMusicBrainzToc` in [`Core/DiscIdCalculator.cs`](file:///D:/git/CueComplete/Core/DiscIdCalculator.cs), and populated/preserved `MusicBrainzToc` in [`Core/CueFileParser.cs`](file:///D:/git/CueComplete/Core/CueFileParser.cs).
+- Updated [`Core/Metadata/MusicBrainzProvider.cs`](file:///D:/git/CueComplete/Core/Metadata/MusicBrainzProvider.cs):
+  - Reordered `SearchAsync` to try direct identifier searches (**Barcode**, then **Catalog Number**) first and return immediately on match.
+  - When Barcode/CatNo find nothing, falls back to `/ws/2/discid/` via `LookupDiscIdAsync(discId, toc: toc, inc: Include.ArtistCredits | Include.DiscIds | Include.Labels)` instead of the broken `/ws/2/release/?query=discid:... OR cdtoc:...` Lucene query.
+  - Fixed reading direct DiscID matches by falling back from `discResult.Releases` (fuzzy TOC matches) to `discResult.Disc.Releases` (direct DiscID matches) when `Releases` is null/empty.
+  - Pre-filters DiscID/TOC candidates by artist before calling `LookupReleaseAsync` to avoid wasted requests on unrelated matches.
+  - Added optional `Query? mbClient = null` parameter on the internal constructor for end-to-end HTTP unit testing.
+  - Extracted shared `ProcessSearchResultsAsync`, `LookupAndEnrichReleaseAsync`, and `MapAndEnrichReleaseAsync` helpers.
+- Updated [`UI/MainWindow.cs`](file:///D:/git/CueComplete/UI/MainWindow.cs) to add an `attemptLabel` below `progressLabel` in the `"Searching"` popup, driven by `FormatAttemptStatus(string message)` (e.g., `Attempt 2/4 (retrying in 2s)`).
+- Added unit tests across [`CueComplete.Tests/DiscIdCalculatorTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/DiscIdCalculatorTests.cs), [`CueComplete.Tests/MainWindowTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/MainWindowTests.cs), and [`CueComplete.Tests/MusicBrainzProviderTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/MusicBrainzProviderTests.cs) (212 total, up from 202).
+- Verified all 212 unit tests pass via `dotnet test --nologo` (0 failed, 0 warnings).
+
+### [2026-12-27 15:25] Fix Invalid `inc=discids` on `/ws/2/discid/` and Update Test Fixture
+- Live-checking MusicBrainz `/ws/2/discid/cIBS12MIDnSpEAmeLttThOELY9I-` revealed `inc=discids` returns **HTTP 400 Bad Request**, while `inc=labels+artist-credits` returns **HTTP 200 OK** with `af41373e-b8c9-43c4-b20d-c94a0c8b6227` (Aerosmith — *Pump*, JP `22P2-2954`, barcode `4988014729543`).
+- Removed `Include.DiscIds` from `LookupDiscIdAsync` in [`Core/Metadata/MusicBrainzProvider.cs`](file:///D:/git/CueComplete/Core/Metadata/MusicBrainzProvider.cs).
+- Updated `SearchAsync_FallsBackToDiscIdWithTocAndSkipsMismatchedArtists_WithoutLuceneDiscIdQuery` in [`CueComplete.Tests/MusicBrainzProviderTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/MusicBrainzProviderTests.cs) to use the real `cIBS12MIDnSpEAmeLttThOELY9I-` → `af41373e-b8c9-43c4-b20d-c94a0c8b6227` fixture and assert `!u.Contains("discids")`.
+- Verified all 212 unit tests pass via `dotnet test --nologo` (0 failed, 0 warnings).
+
+### [2026-12-27 15:31] Build and Publish Single-File Release
+- Built Release configuration via `dotnet build -c Release --nologo` (0 warnings, 0 errors).
+- Published single-file self-contained `win-x64` executable via `dotnet publish -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true --nologo` to [`bin/Release/net11.0/win-x64/publish/`](file:///D:/git/CueComplete/bin/Release/net11.0/win-x64/publish/).

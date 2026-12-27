@@ -529,4 +529,17 @@ public class MainWindowTests
             Application.Shutdown();
         }
     }
+
+    [Theory]
+    [InlineData("MusicBrainz CatNo search (MICP-11397) returned HTTP 503; retrying in 2s (attempt 1/3)...", "Attempt 2/4 (retrying in 2s)")]
+    [InlineData("MusicBrainz DiscID lookup (abc) returned HTTP 503; retrying in 1.5s (attempt 2/3)...", "Attempt 3/4 (retrying in 1.5s)")]
+    [InlineData("Looking up MusicBrainz DiscID: abc", "")]
+    [InlineData("MusicBrainz query (CatNo): catno:\"MICP-11397\"", "")]
+    [InlineData("Discogs query URL: https://api.discogs.com/...", "")]
+    [InlineData("MusicBrainz match: ID=123, Title=Foo", "")]
+    [InlineData("Some unrelated log message", null)]
+    public void FormatAttemptStatus_ReturnsExpectedText(string logMessage, string? expected)
+    {
+        Assert.Equal(expected, MainWindow.FormatAttemptStatus(logMessage));
+    }
 }

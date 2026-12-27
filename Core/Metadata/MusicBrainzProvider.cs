@@ -1,7 +1,9 @@
+using MetaBrainz.Common;
 using MetaBrainz.MusicBrainz;
 using MetaBrainz.MusicBrainz.Interfaces.Entities;
 using MetaBrainz.MusicBrainz.Interfaces.Searches;
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.RegularExpressions;
 using CueComplete.Core.Metadata.Models;
@@ -12,14 +14,59 @@ public class MusicBrainzProvider : IMetadataProvider
 {
     public string Name => "MusicBrainz";
 
+    internal const string AppName = "CueComplete";
+    internal const string DefaultContactUrl = "https://github.com/demoded/CueComplete";
+    internal static readonly TimeSpan DefaultMinRequestInterval = TimeSpan.FromMilliseconds(1100);
+    internal static readonly TimeSpan DefaultMaxRetryDelay = TimeSpan.FromSeconds(30);
+    internal const int DefaultMaxRetries = 3;
+
+    private static readonly RateLimiterState SharedRateLimiter = new();
+
     private readonly Query _mbClient;
     private readonly HttpClient _httpClient;
     private readonly Action<string>? _logCallback;
+    private readonly RateLimiterState _rateLimiter;
+    private readonly TimeSpan _minRequestInterval;
+    private readonly int _maxRetries;
+    private readonly TimeSpan _maxRetryDelay;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
+    private readonly Func<DateTimeOffset> _utcNow;
 
-    public MusicBrainzProvider(HttpClient? httpClient = null, Action<string>? logCallback = null)
+    internal sealed class RateLimiterState
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public DateTimeOffset? LastCompletedUtc { get; set; }
+    }
+
+    public MusicBrainzProvider(HttpClient? httpClient = null, Action<string>? logCallback = null, string? contact = null)
+        : this(httpClient, logCallback, contact, SharedRateLimiter, DefaultMinRequestInterval, DefaultMaxRetries, DefaultMaxRetryDelay, Task.Delay, () => DateTimeOffset.UtcNow)
+    {
+    }
+
+    internal MusicBrainzProvider(
+        HttpClient? httpClient,
+        Action<string>? logCallback,
+        string? contact,
+        RateLimiterState rateLimiter,
+        TimeSpan minRequestInterval,
+        int maxRetries,
+        TimeSpan maxRetryDelay,
+        Func<TimeSpan, CancellationToken, Task> delayAsync,
+        Func<DateTimeOffset> utcNow,
+        Query? mbClient = null)
     {
         _logCallback = logCallback;
-        _mbClient = new Query("CueComplete", "1.0", "mailto:user@example.com");
+        _rateLimiter = rateLimiter;
+        _minRequestInterval = minRequestInterval;
+        _maxRetries = maxRetries;
+        _maxRetryDelay = maxRetryDelay;
+        _delayAsync = delayAsync;
+        _utcNow = utcNow;
+
+        string appVersion = GetAppVersion();
+        string normalizedContact = NormalizeContact(contact);
+
+        _mbClient = mbClient ?? new Query(AppName, appVersion, normalizedContact);
 
         if (httpClient != null)
         {
@@ -28,13 +75,170 @@ public class MusicBrainzProvider : IMetadataProvider
         else
         {
             _httpClient = new HttpClient();
-            _httpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("CueComplete", "1.0"));
         }
+
+        if (_httpClient.DefaultRequestHeaders.UserAgent.Count == 0)
+        {
+            _httpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue(AppName, appVersion));
+            _httpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue($"({normalizedContact})"));
+        }
+    }
+
+    internal static string GetAppVersion()
+    {
+        var version = typeof(MusicBrainzProvider).Assembly.GetName().Version;
+        if (version == null)
+            return "1.0.0";
+
+        return version.Build >= 0
+            ? $"{version.Major}.{version.Minor}.{version.Build}"
+            : $"{version.Major}.{version.Minor}";
+    }
+
+    internal static string NormalizeContact(string? contact)
+    {
+        if (string.IsNullOrWhiteSpace(contact))
+            return DefaultContactUrl;
+
+        string trimmed = contact.Trim();
+        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+
+        if (trimmed.Contains('@') && !trimmed.Any(char.IsWhiteSpace))
+            return $"mailto:{trimmed}";
+
+        return trimmed;
     }
 
     private void Log(string message)
     {
         _logCallback?.Invoke(message);
+    }
+
+    internal async Task<T> ExecuteThrottledWithRetryAsync<T>(
+        string operationName,
+        Func<CancellationToken, Task<T>> operation,
+        Func<T, (bool ShouldRetry, TimeSpan? RetryAfter)>? shouldRetryResult = null,
+        CancellationToken cancellationToken = default)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            TimeSpan? retryAfter = null;
+            bool willRetry = false;
+
+            await _rateLimiter.Gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (_rateLimiter.LastCompletedUtc.HasValue)
+                {
+                    var elapsed = _utcNow() - _rateLimiter.LastCompletedUtc.Value;
+                    var remaining = _minRequestInterval - elapsed;
+                    if (remaining > TimeSpan.Zero)
+                    {
+                        await _delayAsync(remaining, cancellationToken);
+                    }
+                }
+
+                try
+                {
+                    T result = await operation(cancellationToken);
+                    if (shouldRetryResult != null)
+                    {
+                        var (retry, headerDelay) = shouldRetryResult(result);
+                        if (retry && attempt < _maxRetries)
+                        {
+                            (result as IDisposable)?.Dispose();
+                            retryAfter = headerDelay;
+                            willRetry = true;
+                        }
+                        else
+                        {
+                            return result;
+                        }
+                    }
+                    else
+                    {
+                        return result;
+                    }
+                }
+                catch (Exception ex) when (attempt < _maxRetries && TryGetServiceUnavailableRetryAfter(ex, out var headerDelay))
+                {
+                    retryAfter = headerDelay;
+                    willRetry = true;
+                }
+                finally
+                {
+                    _rateLimiter.LastCompletedUtc = _utcNow();
+                }
+            }
+            finally
+            {
+                _rateLimiter.Gate.Release();
+            }
+
+            if (willRetry)
+            {
+                var backoff = ComputeRetryDelay(attempt + 1, retryAfter);
+                Log($"MusicBrainz {operationName} returned HTTP 503; retrying in {backoff.TotalSeconds:0.#}s (attempt {attempt + 1}/{_maxRetries})...");
+                await _delayAsync(backoff, cancellationToken);
+            }
+        }
+    }
+
+    internal TimeSpan ComputeRetryDelay(int retryNumber, TimeSpan? retryAfter)
+    {
+        TimeSpan delay = retryAfter.HasValue && retryAfter.Value > TimeSpan.Zero
+            ? retryAfter.Value
+            : TimeSpan.FromSeconds(Math.Pow(2, retryNumber));
+
+        if (delay < _minRequestInterval)
+            delay = _minRequestInterval;
+        if (delay > _maxRetryDelay)
+            delay = _maxRetryDelay;
+
+        return delay;
+    }
+
+    internal TimeSpan? ExtractRetryAfter(RetryConditionHeaderValue? header)
+    {
+        if (header == null)
+            return null;
+
+        if (header.Delta.HasValue)
+            return header.Delta.Value > TimeSpan.Zero ? header.Delta.Value : null;
+
+        if (header.Date.HasValue)
+        {
+            var delta = header.Date.Value - _utcNow();
+            return delta > TimeSpan.Zero ? delta : null;
+        }
+
+        return null;
+    }
+
+    private bool TryGetServiceUnavailableRetryAfter(Exception ex, out TimeSpan? retryAfter)
+    {
+        for (Exception? current = ex; current != null; current = current.InnerException)
+        {
+            if (current is HttpError httpError && httpError.Status == HttpStatusCode.ServiceUnavailable)
+            {
+                retryAfter = ExtractRetryAfter(httpError.ResponseHeaders?.RetryAfter);
+                return true;
+            }
+
+            if (current is HttpRequestException httpEx && httpEx.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                retryAfter = null;
+                return true;
+            }
+        }
+
+        retryAfter = null;
+        return false;
     }
 
     public async Task<List<CueData>> SearchAsync(CueData sourceData)
@@ -44,45 +248,95 @@ public class MusicBrainzProvider : IMetadataProvider
 
     public async Task<List<CueData>> SearchAsync(CueData sourceData, Func<CueData, string, Task>? discogsEnricher)
     {
-        var list = new List<CueData>();
+        var resultsList = new List<ISearchResult<IRelease>>();
 
-        if (!string.IsNullOrWhiteSpace(sourceData.MusicBrainzDiscId))
+        // 1. Prioritize direct identifier searches (Barcode, then Catalog Number) before DiscID/FreeDB lookups.
+        if (!string.IsNullOrWhiteSpace(sourceData.Barcode) && DiscogsProvider.IsValidBarcodeCandidate(sourceData.Barcode))
         {
-            Log($"Looking up MusicBrainz DiscID: {sourceData.MusicBrainzDiscId}");
+            var query = $"barcode:\"{sourceData.Barcode}\"";
+            Log($"MusicBrainz query (Barcode): {query}");
             try
             {
-                var discResult = await _mbClient.LookupDiscIdAsync(sourceData.MusicBrainzDiscId);
-                if (discResult?.Releases != null)
+                var searchResults = await ExecuteThrottledWithRetryAsync(
+                    "Barcode search",
+                    ct => _mbClient.FindReleasesAsync(query, 5, cancellationToken: ct));
+                if (searchResults?.Results != null)
+                    resultsList.AddRange(searchResults.Results);
+            }
+            catch (Exception ex)
+            {
+                Log($"MusicBrainz Barcode query error: {ex.Message}");
+            }
+        }
+
+        if (resultsList.Count == 0 && !string.IsNullOrWhiteSpace(sourceData.CatalogNumber))
+        {
+            string escapedCatNo = Regex.Replace(sourceData.CatalogNumber, @"([+\-&&||!(){}\[\]^""~*?:\\/])", @"\$1");
+            string catQuery = !string.IsNullOrWhiteSpace(sourceData.Artist)
+                ? $"artist:\"{sourceData.Artist}\" AND catno:\"{escapedCatNo}\""
+                : $"catno:\"{escapedCatNo}\"";
+
+            Log($"MusicBrainz query (CatNo): {catQuery}");
+            try
+            {
+                var searchResults = await ExecuteThrottledWithRetryAsync(
+                    $"CatNo search ({sourceData.CatalogNumber})",
+                    ct => _mbClient.FindReleasesAsync(catQuery, 5, cancellationToken: ct));
+                if (searchResults?.Results != null && searchResults.Results.Count > 0)
                 {
-                    foreach (var rel in discResult.Releases.Take(10))
+                    resultsList.AddRange(searchResults.Results);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"MusicBrainz CatNo query error: {ex.Message}");
+            }
+        }
+
+        if (resultsList.Count > 0)
+        {
+            return await ProcessSearchResultsAsync(resultsList, sourceData, discogsEnricher);
+        }
+
+        // 2. If Barcode/CatNo found nothing, try MusicBrainz DiscID lookup (with fuzzy TOC fallback when available).
+        // Note: MusicBrainz's /ws/2/release/ Lucene index does not support discid:/cdtoc: fields; /ws/2/discid/ is the authoritative endpoint.
+        var list = new List<CueData>();
+        int[]? toc = sourceData.MusicBrainzToc is { Length: > 3 } ? sourceData.MusicBrainzToc : null;
+        bool hasDiscId = !string.IsNullOrWhiteSpace(sourceData.MusicBrainzDiscId);
+
+        if (hasDiscId || toc != null)
+        {
+            string discIdParam = hasDiscId ? sourceData.MusicBrainzDiscId! : "-";
+            string lookupLabel = hasDiscId
+                ? (toc != null ? $"DiscID/TOC lookup ({discIdParam})" : $"DiscID lookup ({discIdParam})")
+                : "TOC lookup";
+            Log(hasDiscId
+                ? $"Looking up MusicBrainz DiscID: {discIdParam}{(toc != null ? " (with TOC fallback)" : string.Empty)}"
+                : "Looking up MusicBrainz TOC");
+
+            try
+            {
+                var discResult = await ExecuteThrottledWithRetryAsync(
+                    lookupLabel,
+                    ct => _mbClient.LookupDiscIdAsync(discIdParam, toc: toc, inc: Include.ArtistCredits | Include.Labels, cancellationToken: ct));
+                var discReleases = discResult?.Releases is { Count: > 0 }
+                    ? discResult.Releases
+                    : discResult?.Disc?.Releases;
+                if (discReleases != null)
+                {
+                    foreach (var rel in discReleases.Take(10))
                     {
-                        var release = rel;
-                        try
+                        if (!string.IsNullOrWhiteSpace(sourceData.Artist) &&
+                            rel.ArtistCredit != null && rel.ArtistCredit.Count > 0 &&
+                            !rel.ArtistCredit.Any(ac => StringExtensions.MatchesArtist(ac.Name, sourceData.Artist)))
                         {
-                            release = await _mbClient.LookupReleaseAsync(release.Id, Include.ArtistCredits | Include.DiscIds | Include.Labels | Include.Genres | Include.UrlRelationships | Include.Recordings);
-                        }
-                        catch { }
-
-                        var dto = MapToDto(release, sourceData.Artist, sourceData);
-                        var data = dto.ToCueData();
-
-                        string? discogsReleaseId = ExtractDiscogsReleaseId(release);
-                        if (!string.IsNullOrWhiteSpace(discogsReleaseId))
-                        {
-                            data.DiscogsId = discogsReleaseId;
-                            Log($"Found Discogs link in MusicBrainz DiscID lookup: {discogsReleaseId}");
-                            if (discogsEnricher != null)
-                            {
-                                await discogsEnricher(data, discogsReleaseId);
-                            }
-                        }
-                        else if (!string.IsNullOrWhiteSpace(data.CatalogNumber) && discogsEnricher != null)
-                        {
-                            Log($"No Discogs link, trying to enrich via CatNo: {data.CatalogNumber}");
-                            await discogsEnricher(data, $"catno:{data.CatalogNumber}");
+                            var skippedArtist = rel.ArtistCredit.FirstOrDefault()?.Name;
+                            Log($"Skipping DiscID/TOC candidate '{rel.Title}' by '{skippedArtist}': artist did not match '{sourceData.Artist}'.");
+                            continue;
                         }
 
-                        Log($"MusicBrainz match (DiscID): ID={release.Id}, Title={release.Title}, Date={release.Date}, Barcode={release.Barcode}");
+                        var data = await LookupAndEnrichReleaseAsync(rel, sourceData, discogsEnricher, "Found Discogs link in MusicBrainz DiscID lookup");
+                        Log($"MusicBrainz match (DiscID): ID={rel.Id}, Title={data.Album}, Date={data.ReleaseDate}, Barcode={data.Barcode}");
                         list.Add(data);
                     }
                 }
@@ -90,67 +344,6 @@ public class MusicBrainzProvider : IMetadataProvider
             catch (Exception ex)
             {
                 Log($"MusicBrainz DiscID lookup error: {ex.Message}");
-            }
-
-            // Fallback: Search MusicBrainz index by discid/cdtoc if direct lookup returns no results or fails
-            if (list.Count == 0)
-            {
-                try
-                {
-                    string escapedDiscId = Regex.Replace(sourceData.MusicBrainzDiscId, @"([+\-&&||!(){}\[\]^""~*?:\\/])", @"\$1");
-                    Log($"Querying MusicBrainz search index for DiscID: {sourceData.MusicBrainzDiscId} (escaped: {escapedDiscId})");
-                    var discSearchResults = await _mbClient.FindReleasesAsync($"discid:{escapedDiscId} OR cdtoc:{escapedDiscId}", 5);
-                    if (discSearchResults?.Results != null)
-                    {
-                        foreach (var res in discSearchResults.Results)
-                        {
-                            var release = res.Item;
-                            try
-                            {
-                                release = await _mbClient.LookupReleaseAsync(release.Id, Include.ArtistCredits | Include.DiscIds | Include.Labels | Include.Genres | Include.UrlRelationships | Include.Recordings);
-                            }
-                            catch { }
-
-                            // If this was found via fallback search on discid, verify that the release ACTUALLY contains this discid,
-                            // OR that the artist matches sourceData.Artist AND track count matches (if available).
-                            bool hasMatchingDiscId = release.Media != null && release.Media.Any(m => m.Discs != null && m.Discs.Any(d => string.Equals(d.Id, sourceData.MusicBrainzDiscId, StringComparison.OrdinalIgnoreCase)));
-
-                            string? releaseArtist = release.ArtistCredit?.FirstOrDefault()?.Name;
-                            bool artistMatches = !string.IsNullOrWhiteSpace(sourceData.Artist) && StringExtensions.MatchesArtist(releaseArtist, sourceData.Artist);
-
-                            bool tracksMatch = !sourceData.Tracks.HasValue || sourceData.Tracks.Value <= 0 || (release.Media != null && release.Media.Any(m => m.TrackCount == sourceData.Tracks.Value));
-
-                            if (!hasMatchingDiscId && (!artistMatches || !tracksMatch))
-                            {
-                                Log($"Discarding DiscID fallback match '{release.Title}' by '{releaseArtist}': DiscID, artist, or track count did not match.");
-                                continue;
-                            }
-
-                            var dto = MapToDto(release, sourceData.Artist, sourceData);
-                            var data = dto.ToCueData();
-
-                            string? discogsReleaseId = ExtractDiscogsReleaseId(release);
-                            if (!string.IsNullOrWhiteSpace(discogsReleaseId))
-                            {
-                                data.DiscogsId = discogsReleaseId;
-                                Log($"Found Discogs link in MusicBrainz DiscID search: {discogsReleaseId}");
-                                if (discogsEnricher != null) await discogsEnricher(data, discogsReleaseId);
-                            }
-                            else if (!string.IsNullOrWhiteSpace(data.CatalogNumber) && discogsEnricher != null)
-                            {
-                                Log($"No Discogs link, trying to enrich via CatNo: {data.CatalogNumber}");
-                                await discogsEnricher(data, $"catno:{data.CatalogNumber}");
-                            }
-
-                            Log($"MusicBrainz match (DiscID Search): ID={release.Id}, Title={release.Title}, Date={release.Date}, Barcode={release.Barcode}");
-                            list.Add(data);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log($"MusicBrainz DiscID search query error: {ex.Message}");
-                }
             }
 
             if (list.Count > 0 && !string.IsNullOrWhiteSpace(sourceData.Artist))
@@ -168,9 +361,15 @@ public class MusicBrainzProvider : IMetadataProvider
                 }
             }
 
-            if (list.Count > 0) return list;
+            if (list.Count > 0)
+            {
+                return list.Count > 1
+                    ? list.OrderByDescending(d => ReleaseScorer.CalculateScore(d, sourceData)).ToList()
+                    : list;
+            }
         }
 
+        // 3. FreeDB ID lookup fallback.
         if (!string.IsNullOrWhiteSpace(sourceData.DiscId))
         {
             Log($"Looking up FreeDB ID: {sourceData.DiscId}");
@@ -180,26 +379,11 @@ public class MusicBrainzProvider : IMetadataProvider
                 Log($"Found MusicBrainz Release ID via FreeDB: {releaseId}");
                 try
                 {
-                    var release = await _mbClient.LookupReleaseAsync(Guid.Parse(releaseId), Include.ArtistCredits | Include.DiscIds | Include.Labels | Include.Genres | Include.UrlRelationships | Include.Recordings);
-                    var dto = MapToDto(release, sourceData.Artist, sourceData);
-                    var data = dto.ToCueData();
-
-                    string? discogsReleaseId = ExtractDiscogsReleaseId(release);
-                    if (!string.IsNullOrWhiteSpace(discogsReleaseId))
-                    {
-                        data.DiscogsId = discogsReleaseId;
-                        Log($"Found Discogs link in MusicBrainz: {discogsReleaseId}");
-                        if (discogsEnricher != null)
-                        {
-                            await discogsEnricher(data, discogsReleaseId);
-                        }
-                    }
-                    else if (!string.IsNullOrWhiteSpace(data.CatalogNumber) && discogsEnricher != null)
-                    {
-                        Log($"No Discogs link, trying to enrich via CatNo: {data.CatalogNumber}");
-                        await discogsEnricher(data, $"catno:{data.CatalogNumber}");
-                    }
-
+                    var releaseGuid = Guid.Parse(releaseId);
+                    var release = await ExecuteThrottledWithRetryAsync(
+                        $"release lookup ({releaseId})",
+                        ct => _mbClient.LookupReleaseAsync(releaseGuid, Include.ArtistCredits | Include.DiscIds | Include.Labels | Include.Genres | Include.UrlRelationships | Include.Recordings, cancellationToken: ct));
+                    var data = await MapAndEnrichReleaseAsync(release, sourceData, discogsEnricher, "Found Discogs link in MusicBrainz");
                     Log($"MusicBrainz match (FreeDB): ID={release.Id}, Title={release.Title}, Date={release.Date}, Barcode={release.Barcode}");
                     list.Add(data);
                 }
@@ -227,46 +411,23 @@ public class MusicBrainzProvider : IMetadataProvider
             if (list.Count > 0) return list;
         }
 
-        var resultsList = new List<ISearchResult<IRelease>>();
-
-        if (!string.IsNullOrWhiteSpace(sourceData.Barcode) && DiscogsProvider.IsValidBarcodeCandidate(sourceData.Barcode))
-        {
-            var query = $"barcode:\"{sourceData.Barcode}\"";
-            Log($"MusicBrainz query (Barcode): {query}");
-            var searchResults = await _mbClient.FindReleasesAsync(query, 5);
-            if (searchResults?.Results != null)
-                resultsList.AddRange(searchResults.Results);
-        }
-
-        if (resultsList.Count == 0 && !string.IsNullOrWhiteSpace(sourceData.CatalogNumber))
-        {
-            string escapedCatNo = Regex.Replace(sourceData.CatalogNumber, @"([+\-&&||!(){}\[\]^""~*?:\\/])", @"\$1");
-            string catQuery = !string.IsNullOrWhiteSpace(sourceData.Artist)
-                ? $"artist:\"{sourceData.Artist}\" AND catno:\"{escapedCatNo}\""
-                : $"catno:\"{escapedCatNo}\"";
-
-            Log($"MusicBrainz query (CatNo): {catQuery}");
-            try
-            {
-                var searchResults = await _mbClient.FindReleasesAsync(catQuery, 5);
-                if (searchResults?.Results != null && searchResults.Results.Count > 0)
-                {
-                    resultsList.AddRange(searchResults.Results);
-                }
-            }
-            catch (Exception ex)
-            {
-                Log($"MusicBrainz CatNo query error: {ex.Message}");
-            }
-        }
-
-        if (resultsList.Count == 0 && !string.IsNullOrWhiteSpace(sourceData.Artist) && !string.IsNullOrWhiteSpace(sourceData.Album))
+        // 4. Text search fallback by Artist + Album (and stripped album title).
+        if (!string.IsNullOrWhiteSpace(sourceData.Artist) && !string.IsNullOrWhiteSpace(sourceData.Album))
         {
             string query = $"artist:\"{sourceData.Artist}\" AND release:\"{sourceData.Album}\"";
             Log($"MusicBrainz query: {query}");
-            var searchResults = await _mbClient.FindReleasesAsync(query, 5);
-            if (searchResults?.Results != null)
-                resultsList.AddRange(searchResults.Results);
+            try
+            {
+                var searchResults = await ExecuteThrottledWithRetryAsync(
+                    "release search",
+                    ct => _mbClient.FindReleasesAsync(query, 5, cancellationToken: ct));
+                if (searchResults?.Results != null)
+                    resultsList.AddRange(searchResults.Results);
+            }
+            catch (Exception ex)
+            {
+                Log($"MusicBrainz query error: {ex.Message}");
+            }
 
             if (resultsList.Count == 0)
             {
@@ -275,15 +436,34 @@ public class MusicBrainzProvider : IMetadataProvider
                 {
                     string fallbackQuery = $"artist:\"{sourceData.Artist}\" AND release:\"{cleanAlbum}\"";
                     Log($"MusicBrainz initial query returned 0 results. Retrying with stripped album title: {fallbackQuery}");
-                    var fallbackResults = await _mbClient.FindReleasesAsync(fallbackQuery, 5);
-                    if (fallbackResults?.Results != null)
-                        resultsList.AddRange(fallbackResults.Results);
+                    try
+                    {
+                        var fallbackResults = await ExecuteThrottledWithRetryAsync(
+                            "stripped release search",
+                            ct => _mbClient.FindReleasesAsync(fallbackQuery, 5, cancellationToken: ct));
+                        if (fallbackResults?.Results != null)
+                            resultsList.AddRange(fallbackResults.Results);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"MusicBrainz stripped query error: {ex.Message}");
+                    }
                 }
             }
         }
 
         if (resultsList.Count == 0)
             return list;
+
+        return await ProcessSearchResultsAsync(resultsList, sourceData, discogsEnricher);
+    }
+
+    private async Task<List<CueData>> ProcessSearchResultsAsync(
+        List<ISearchResult<IRelease>> resultsList,
+        CueData sourceData,
+        Func<CueData, string, Task>? discogsEnricher)
+    {
+        var list = new List<CueData>();
 
         if (resultsList.Count > 1 && !string.IsNullOrWhiteSpace(sourceData.Artist))
         {
@@ -301,34 +481,8 @@ public class MusicBrainzProvider : IMetadataProvider
 
         foreach (var result in resultsList)
         {
-            var release = result.Item;
-
-            try
-            {
-                release = await _mbClient.LookupReleaseAsync(release.Id, Include.ArtistCredits | Include.DiscIds | Include.Labels | Include.Genres | Include.UrlRelationships | Include.Recordings);
-            }
-            catch { /* Ignore lookup failure */ }
-
-            var dto = MapToDto(release, sourceData.Artist, sourceData);
-            var data = dto.ToCueData();
-
-            string? discogsReleaseId = ExtractDiscogsReleaseId(release);
-            if (!string.IsNullOrWhiteSpace(discogsReleaseId))
-            {
-                data.DiscogsId = discogsReleaseId;
-                Log($"Found Discogs link in MusicBrainz: {discogsReleaseId}");
-                if (discogsEnricher != null)
-                {
-                    await discogsEnricher(data, discogsReleaseId);
-                }
-            }
-            else if (!string.IsNullOrWhiteSpace(data.CatalogNumber) && discogsEnricher != null)
-            {
-                Log($"No Discogs link, trying to enrich via CatNo: {data.CatalogNumber}");
-                await discogsEnricher(data, $"catno:{data.CatalogNumber}");
-            }
-
-            Log($"MusicBrainz match: ID={release.Id}, Title={release.Title}, Date={release.Date}, Barcode={release.Barcode}");
+            var data = await LookupAndEnrichReleaseAsync(result.Item, sourceData, discogsEnricher, "Found Discogs link in MusicBrainz");
+            Log($"MusicBrainz match: ID={result.Item.Id}, Title={data.Album}, Date={data.ReleaseDate}, Barcode={data.Barcode}");
             list.Add(data);
         }
 
@@ -340,14 +494,68 @@ public class MusicBrainzProvider : IMetadataProvider
         return list;
     }
 
+    private async Task<CueData> LookupAndEnrichReleaseAsync(
+        IRelease initialRelease,
+        CueData sourceData,
+        Func<CueData, string, Task>? discogsEnricher,
+        string discogsLogPrefix)
+    {
+        var release = initialRelease;
+        try
+        {
+            release = await ExecuteThrottledWithRetryAsync(
+                $"release lookup ({release.Id})",
+                ct => _mbClient.LookupReleaseAsync(release.Id, Include.ArtistCredits | Include.DiscIds | Include.Labels | Include.Genres | Include.UrlRelationships | Include.Recordings, cancellationToken: ct));
+        }
+        catch { /* Ignore lookup failure */ }
+
+        return await MapAndEnrichReleaseAsync(release, sourceData, discogsEnricher, discogsLogPrefix);
+    }
+
+    private async Task<CueData> MapAndEnrichReleaseAsync(
+        IRelease release,
+        CueData sourceData,
+        Func<CueData, string, Task>? discogsEnricher,
+        string discogsLogPrefix)
+    {
+        var dto = MapToDto(release, sourceData.Artist, sourceData);
+        var data = dto.ToCueData();
+
+        string? discogsReleaseId = ExtractDiscogsReleaseId(release);
+        if (!string.IsNullOrWhiteSpace(discogsReleaseId))
+        {
+            data.DiscogsId = discogsReleaseId;
+            Log($"{discogsLogPrefix}: {discogsReleaseId}");
+            if (discogsEnricher != null)
+            {
+                await discogsEnricher(data, discogsReleaseId);
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(data.CatalogNumber) && discogsEnricher != null)
+        {
+            Log($"No Discogs link, trying to enrich via CatNo: {data.CatalogNumber}");
+            await discogsEnricher(data, $"catno:{data.CatalogNumber}");
+        }
+
+        return data;
+    }
+
     public async Task<FreeDbLookupResult> GetReleaseIdsFromFreeDbAsync(string freeDbId)
     {
         var result = new FreeDbLookupResult { DiscId = freeDbId };
         try
         {
             var url = $"https://musicbrainz.org/otherlookup/freedbid?other-lookup.freedbid={freeDbId}";
-            var request = new HttpRequestMessage(HttpMethod.Get, url);
-            var response = await _httpClient.SendAsync(request);
+            using var response = await ExecuteThrottledWithRetryAsync(
+                $"FreeDB lookup ({freeDbId})",
+                async ct =>
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                    return await _httpClient.SendAsync(request, ct);
+                },
+                res => res.StatusCode == HttpStatusCode.ServiceUnavailable
+                    ? (true, ExtractRetryAfter(res.Headers.RetryAfter))
+                    : (false, null));
             if (!response.IsSuccessStatusCode) return result;
 
             var html = await response.Content.ReadAsStringAsync();

@@ -1,6 +1,7 @@
 using Terminal.Gui;
 using CueComplete.Core;
 using System.IO;
+using System.Text.RegularExpressions;
 
 namespace CueComplete.UI;
 
@@ -458,9 +459,14 @@ public class MainWindow : Window
         var progressLabel = new Label("Initializing...")
         {
             X = Pos.Center(),
-            Y = Pos.Center()
+            Y = Pos.Center() - 1
         };
-        dialog.Add(progressLabel);
+        var attemptLabel = new Label(string.Empty)
+        {
+            X = Pos.Center(),
+            Y = Pos.Center() + 1
+        };
+        dialog.Add(progressLabel, attemptLabel);
 
         Action<string> onLogHandler = (msg) => 
         {
@@ -472,6 +478,13 @@ public class MainWindow : Window
                     {
                         progressLabel.Text = msg.Length > 45 ? msg.Substring(0, 42) + "..." : msg;
                         progressLabel.SetNeedsDisplay();
+
+                        var attemptText = FormatAttemptStatus(msg);
+                        if (attemptText != null)
+                        {
+                            attemptLabel.Text = attemptText;
+                            attemptLabel.SetNeedsDisplay();
+                        }
                     }
                     catch
                     {
@@ -640,5 +653,35 @@ public class MainWindow : Window
     private void ResultsListView_OpenSelectedItem(ListViewItemEventArgs obj)
     {
         ApplyFoundCueData();
+    }
+
+    private static readonly Regex RetryStatusRegex = new(
+        @"retrying in (?<delay>[\d.]+s) \(attempt (?<retry>\d+)/(?<max>\d+)\)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    internal static string? FormatAttemptStatus(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return null;
+
+        var match = RetryStatusRegex.Match(message);
+        if (match.Success &&
+            int.TryParse(match.Groups["retry"].Value, out int retry) &&
+            int.TryParse(match.Groups["max"].Value, out int max))
+        {
+            return $"Attempt {retry + 1}/{max + 1} (retrying in {match.Groups["delay"].Value})";
+        }
+
+        if (message.StartsWith("Looking up ", StringComparison.OrdinalIgnoreCase) ||
+            message.StartsWith("Querying ", StringComparison.OrdinalIgnoreCase) ||
+            message.StartsWith("MusicBrainz query", StringComparison.OrdinalIgnoreCase) ||
+            message.StartsWith("Discogs query", StringComparison.OrdinalIgnoreCase) ||
+            message.StartsWith("Enriching ", StringComparison.OrdinalIgnoreCase) ||
+            message.StartsWith("MusicBrainz match", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Empty;
+        }
+
+        return null;
     }
 }

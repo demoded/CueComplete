@@ -67,6 +67,21 @@ public static class DiscIdCalculator
         return discId.ToString("x8");
     }
 
+    public static int[] BuildMusicBrainzToc(List<TrackOffset> tracks, int leadOutSectors)
+    {
+        if (tracks == null || tracks.Count == 0) return Array.Empty<int>();
+
+        var toc = new int[3 + tracks.Count];
+        toc[0] = tracks[0].TrackNumber;
+        toc[1] = tracks[^1].TrackNumber;
+        toc[2] = leadOutSectors;
+        for (int i = 0; i < tracks.Count; i++)
+        {
+            toc[3 + i] = tracks[i].TotalSectors;
+        }
+        return toc;
+    }
+
     private static int SumDigits(int n)
     {
         int sum = 0;

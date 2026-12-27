@@ -10,10 +10,10 @@ public class MetadataService
     private readonly MusicBrainzProvider _musicBrainzProvider;
     private readonly DiscogsProvider _discogsProvider;
 
-    public MetadataService(string? discogsKey, string? discogsSecret, string? discogsToken)
+    public MetadataService(string? discogsKey, string? discogsSecret, string? discogsToken, string? musicBrainzContact = null)
     {
         _discogsProvider = new DiscogsProvider(discogsKey, discogsSecret, discogsToken, logCallback: Log);
-        _musicBrainzProvider = new MusicBrainzProvider(logCallback: Log);
+        _musicBrainzProvider = new MusicBrainzProvider(logCallback: Log, contact: musicBrainzContact);
     }
 
     public MetadataService(DiscogsProvider discogsProvider, MusicBrainzProvider? musicBrainzProvider = null)

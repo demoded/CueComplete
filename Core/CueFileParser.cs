@@ -120,6 +120,11 @@ public class CueFileParser
             {
                 data.MusicBrainzDiscId = DiscIdCalculator.CalculateMusicBrainzDiscId(trackOffsets, leadOutSectors);
             }
+
+            if (data.MusicBrainzToc == null || data.MusicBrainzToc.Length == 0)
+            {
+                data.MusicBrainzToc = DiscIdCalculator.BuildMusicBrainzToc(trackOffsets, leadOutSectors);
+            }
         }
 
         var folderName = Path.GetFileName(Path.GetDirectoryName(filePath));
@@ -291,6 +296,7 @@ public class CueFileParser
             cue.OriginalEncoding = template.OriginalEncoding;
             cue.DiscId = template.DiscId;
             cue.MusicBrainzDiscId = template.MusicBrainzDiscId;
+            cue.MusicBrainzToc = template.MusicBrainzToc;
             cue.DiscogsId = template.DiscogsId;
             cue.Source = template.Source;
         }

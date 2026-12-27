@@ -46,8 +46,9 @@ class Program
         var consumerKey = Environment.GetEnvironmentVariable("DISCOGS_CONSUMER_KEY");
         var consumerSecret = Environment.GetEnvironmentVariable("DISCOGS_CONSUMER_SECRET");
         var personalAccessToken = Environment.GetEnvironmentVariable("DISCOGS_PERSONAL_ACCESS_TOKEN");
+        var musicBrainzContact = Environment.GetEnvironmentVariable("MUSICBRAINZ_CONTACT");
 
-        var metadataService = new MetadataService(consumerKey, consumerSecret, personalAccessToken);
+        var metadataService = new MetadataService(consumerKey, consumerSecret, personalAccessToken, musicBrainzContact);
 
         try
         {
