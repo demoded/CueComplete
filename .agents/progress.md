@@ -556,3 +556,7 @@
 ### [2026-12-27 16:13] Build and Publish Single-File Release
 - Built Release configuration via `dotnet build -c Release --nologo` (0 warnings, 0 errors).
 - Published single-file self-contained `win-x64` executable via `dotnet publish -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true --nologo` to [`bin/Release/net11.0/win-x64/publish/`](file:///D:/git/CueComplete/bin/Release/net11.0/win-x64/publish/).
+
+### [2026-12-27 16:17] Prepare Release v1.6.0
+- Updated `<Version>` in [`CueComplete.csproj`](file:///D:/git/CueComplete/CueComplete.csproj) from `1.5.0` to `1.6.0`.
+- Created branch `chore/release-1.6.0` for release PR.
