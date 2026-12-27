@@ -535,3 +535,9 @@
 ### [2026-12-27 15:31] Build and Publish Single-File Release
 - Built Release configuration via `dotnet build -c Release --nologo` (0 warnings, 0 errors).
 - Published single-file self-contained `win-x64` executable via `dotnet publish -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true --nologo` to [`bin/Release/net11.0/win-x64/publish/`](file:///D:/git/CueComplete/bin/Release/net11.0/win-x64/publish/).
+
+### [2026-12-27 16:02] Show Version Number in TUI Header (#24)
+- Added plan [`plan 20261227T1602.md`](file:///D:/git/CueComplete/.agents/plan%2020261227T1602.md).
+- Updated [`UI/MainWindow.cs`](file:///D:/git/CueComplete/UI/MainWindow.cs) to set `Title = $"CueComplete v{MusicBrainzProvider.GetAppVersion()}";` (currently `CueComplete v1.5.0`).
+- Added `MainWindow_Title_IncludesVersionNumber` test in [`CueComplete.Tests/MainWindowTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/MainWindowTests.cs).
+- Verified all 213 unit tests pass via `dotnet test --nologo` (0 failed, 0 warnings).

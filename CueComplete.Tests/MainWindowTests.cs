@@ -542,4 +542,23 @@ public class MainWindowTests
     {
         Assert.Equal(expected, MainWindow.FormatAttemptStatus(logMessage));
     }
+
+    [Fact]
+    public void MainWindow_Title_IncludesVersionNumber()
+    {
+        Application.Init(new FakeDriver());
+        try
+        {
+            var service = new MetadataService(null, null, null);
+            var window = new MainWindow(new List<string> { "file1.cue" }, service);
+            var expectedVersion = CueComplete.Core.Metadata.MusicBrainzProvider.GetAppVersion();
+
+            Assert.Equal($"CueComplete v{expectedVersion}", window.Title.ToString());
+            Assert.Matches(@"^CueComplete v\d+\.\d+\.\d+$", window.Title.ToString());
+        }
+        finally
+        {
+            Application.Shutdown();
+        }
+    }
 }

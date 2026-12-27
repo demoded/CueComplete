@@ -1,5 +1,6 @@
 using Terminal.Gui;
 using CueComplete.Core;
+using CueComplete.Core.Metadata;
 using System.IO;
 using System.Text.RegularExpressions;
 
@@ -51,7 +52,7 @@ public class MainWindow : Window
     
     public MainWindow(List<string> cueFiles, MetadataService metadataService)
     {
-        Title = "CueComplete";
+        Title = $"CueComplete v{MusicBrainzProvider.GetAppVersion()}";
         _metadataService = metadataService;
         _cueFiles = cueFiles;
 
