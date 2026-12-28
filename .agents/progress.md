@@ -560,3 +560,40 @@
 ### [2026-12-27 16:17] Prepare Release v1.6.0
 - Updated `<Version>` in [`CueComplete.csproj`](file:///D:/git/CueComplete/CueComplete.csproj) from `1.5.0` to `1.6.0`.
 - Created branch `chore/release-1.6.0` for release PR.
+
+### [2026-12-29 08:50] Build and Publish Single-File Release
+- Built Release configuration via `dotnet build -c Release` (0 warnings, 0 errors).
+- Published single-file self-contained `win-x64` executable (v1.6.0, 81,636,181 bytes / ~77.9 MB) via `dotnet publish -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true` to [`bin/Release/net11.0/win-x64/publish/`](file:///D:/git/CueComplete/bin/Release/net11.0/win-x64/publish/).
+
+### [2026-12-29 10:10] Fix Discogs Label and CatNo Override from Full Release Response
+- Updated `FetchAndApplyDiscogsDataAsync` in [`Core/Metadata/DiscogsProvider.cs`](file:///D:/git/CueComplete/Core/Metadata/DiscogsProvider.cs#L410-L421) to update `Label` and `CatalogNumber` independently from `releaseObj.Labels[0]`, and to overwrite search-result values when `data.Source == "[DC]"` while preserving existing MusicBrainz values when enriching non-Discogs entries.
+- Fixes the bug seen in `app.log` (Frozen Crown - *The Fallen King*, release `11737396`) where Discogs search returned `label: ["Scarlet", "Avalon", "Marquee Inc."]` and `catno: ""`, preventing the full release's `Avalon` / `MICP-11393` from being applied.
+- Added [`CueComplete.Tests/DiscogsProviderTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/DiscogsProviderTests.cs) with 3 tests covering full-release `Label`/`CatalogNumber` override for `[DC]` results and preserving existing MusicBrainz `Label`/`CatalogNumber` during enrichment.
+- Verified all 221 unit tests pass via `dotnet test --nologo` (0 failed, 0 skipped).
+
+### [2026-12-29 11:17] Tune BrightYellow Text Color to RGB(250, 250, 0)
+- Identified why the selected-row text (`Color.BrightYellow`) appeared pale/near-white: `Terminal.Gui` 1.17.1 only supports the 16-color enum, and Windows Terminal's default Campbell theme maps `BrightYellow` (ANSI index 11 / Win32 index 14) to `#F9F1A5` (`RGB(249, 241, 165)`).
+- Added [`UI/ConsolePalette.cs`](file:///D:/git/CueComplete/UI/ConsolePalette.cs) to temporarily override `BrightYellow` to `RGB(250, 250, 0)` (`#FAFA00`) and restore it on dispose:
+  - Emits VT `OSC 4;11;rgb:fa/fa/00` (with `ENABLE_VIRTUAL_TERMINAL_PROCESSING`) for Windows Terminal / ConPTY and VT-capable terminals, resetting via `OSC 104;11` on exit.
+  - Updates active console buffer `ColorTable[14]` to `0x0000FAFA` via `SetConsoleScreenBufferInfoEx` (with `srWindow` right/bottom +1 adjustment) for classic `conhost.exe`, restoring the original value on exit.
+- Wired `ConsolePalette.ApplyBrightYellowRgb(250, 250, 0)` in [`Program.cs`](file:///D:/git/CueComplete/Program.cs#L53-L94) right after `Application.Init()`, disposing and shutting down cleanly in a single `finally` block.
+- Added [`CueComplete.Tests/ConsolePaletteTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/ConsolePaletteTests.cs) with 4 tests covering OSC sequence formatting, `COLORREF` BGR encoding, and idempotent disposal.
+- Verified all 225 unit tests pass via `dotnet test --nologo` (0 failed, 0 skipped).
+
+### [2026-12-29 11:20] Roll Back Console Palette Override
+- Reverted [`Program.cs`](file:///D:/git/CueComplete/Program.cs) and removed `UI/ConsolePalette.cs` and `CueComplete.Tests/ConsolePaletteTests.cs` since `BrightYellow` appearance is controlled by the Windows Terminal color scheme.
+- Kept the Discogs `Label`/`CatalogNumber` fix intact in [`Core/Metadata/DiscogsProvider.cs`](file:///D:/git/CueComplete/Core/Metadata/DiscogsProvider.cs) and [`CueComplete.Tests/DiscogsProviderTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/DiscogsProviderTests.cs).
+- Verified all 221 unit tests pass via `dotnet test --nologo` (0 failed, 0 skipped).
+
+### [2026-12-29 11:23] Switch Selected Row Color from BrightYellow to Brown (ANSI Yellow)
+- Updated `ApplyListRowColorScheme` in [`UI/MainWindow.cs`](file:///D:/git/CueComplete/UI/MainWindow.cs#L301-L315) to use `Color.Brown` (value `6`, which maps to Win32 `DarkYellow` / ANSI `yellow`, `#C19C00` in Windows Terminal's Campbell scheme) instead of `Color.BrightYellow`, since `Terminal.Gui` 1.17.1 has no `Color.Yellow` enum member.
+- Updated assertions in [`CueComplete.Tests/MainWindowTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/MainWindowTests.cs#L335-L397) to expect `Color.Brown`.
+- Verified all 221 unit tests pass via `dotnet test --nologo` (0 failed, 0 skipped).
+
+### [2026-12-29 11:24] Build and Publish Single-File Release
+- Built Release configuration via `dotnet build -c Release` (0 warnings, 0 errors).
+- Published single-file self-contained `win-x64` executable (v1.6.0, 81,636,181 bytes / ~77.9 MB) via `dotnet publish -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true` to [`bin/Release/net11.0/win-x64/publish/`](file:///D:/git/CueComplete/bin/Release/net11.0/win-x64/publish/).
+
+### [2026-12-29 11:35] Prepare Release v1.6.1
+- Updated `<Version>` in [`CueComplete.csproj`](file:///D:/git/CueComplete/CueComplete.csproj) from `1.6.0` to `1.6.1`.
+- Created branch `chore/release-1.6.1` with the Discogs `Label`/`CatalogNumber` fix, `Color.Brown` selected-row color tweak, and version bump for PR.

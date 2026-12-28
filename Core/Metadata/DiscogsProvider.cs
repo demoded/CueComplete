@@ -407,11 +407,17 @@ public class DiscogsProvider : IMetadataProvider
                 if (string.IsNullOrEmpty(data.Album) && !string.IsNullOrWhiteSpace(releaseObj.Title))
                     data.Album = releaseObj.Title;
 
-                if (string.IsNullOrEmpty(data.Label) && releaseObj.Labels != null && releaseObj.Labels.Count > 0)
+                if (releaseObj.Labels != null && releaseObj.Labels.Count > 0)
                 {
-                    data.Label = CleanDiscogsString(releaseObj.Labels[0].Name);
-                    if (!string.IsNullOrWhiteSpace(releaseObj.Labels[0].CatalogNumber))
-                        data.CatalogNumber = releaseObj.Labels[0].CatalogNumber;
+                    bool isDiscogsSource = data.Source == "[DC]";
+                    var primaryLabel = releaseObj.Labels[0];
+                    var labelName = CleanDiscogsString(primaryLabel.Name);
+
+                    if (!string.IsNullOrWhiteSpace(labelName) && (string.IsNullOrEmpty(data.Label) || isDiscogsSource))
+                        data.Label = labelName;
+
+                    if (!string.IsNullOrWhiteSpace(primaryLabel.CatalogNumber) && (string.IsNullOrWhiteSpace(data.CatalogNumber) || isDiscogsSource))
+                        data.CatalogNumber = primaryLabel.CatalogNumber;
                 }
 
                 if (string.IsNullOrEmpty(data.Country) && !string.IsNullOrWhiteSpace(releaseObj.Country))

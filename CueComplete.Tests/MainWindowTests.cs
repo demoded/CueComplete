@@ -332,7 +332,7 @@ public class MainWindowTests
             var row1AttrFocused = row1Args.RowAttribute;
 
             Assert.NotNull(row0AttrFocused);
-            Assert.Equal(Color.BrightYellow, row0AttrFocused.Value.Foreground);
+            Assert.Equal(Color.Brown, row0AttrFocused.Value.Foreground);
             Assert.Null(row1AttrFocused);
 
             // When FileListView loses focus (e.g. user moved focus to FoundDetailsTextView)
@@ -343,7 +343,7 @@ public class MainWindowTests
             rowRenderDelegate(row0ArgsUnfocused);
 
             Assert.NotNull(row0ArgsUnfocused.RowAttribute);
-            Assert.Equal(Color.BrightYellow, row0ArgsUnfocused.RowAttribute.Value.Foreground);
+            Assert.Equal(Color.Brown, row0ArgsUnfocused.RowAttribute.Value.Foreground);
         }
         finally
         {
@@ -381,7 +381,7 @@ public class MainWindowTests
             var row0Args = new ListViewRowEventArgs(0);
             rowRenderDelegate(row0Args);
             Assert.NotNull(row0Args.RowAttribute);
-            Assert.Equal(Color.BrightYellow, row0Args.RowAttribute.Value.Foreground);
+            Assert.Equal(Color.Brown, row0Args.RowAttribute.Value.Foreground);
 
             var row1Args = new ListViewRowEventArgs(1);
             rowRenderDelegate(row1Args);
@@ -394,7 +394,7 @@ public class MainWindowTests
             var row0ArgsUnfocused = new ListViewRowEventArgs(0);
             rowRenderDelegate(row0ArgsUnfocused);
             Assert.NotNull(row0ArgsUnfocused.RowAttribute);
-            Assert.Equal(Color.BrightYellow, row0ArgsUnfocused.RowAttribute.Value.Foreground);
+            Assert.Equal(Color.Brown, row0ArgsUnfocused.RowAttribute.Value.Foreground);
         }
         finally
         {
