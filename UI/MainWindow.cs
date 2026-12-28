@@ -298,9 +298,9 @@ public class MainWindow : Window
             listView.ColorScheme = new ColorScheme()
             {
                 Normal = Colors.Base.Normal,
-                Focus = new Terminal.Gui.Attribute(Color.BrightYellow, Color.DarkGray),
-                HotNormal = new Terminal.Gui.Attribute(Color.BrightYellow, Color.Blue),
-                HotFocus = new Terminal.Gui.Attribute(Color.BrightYellow, Color.DarkGray),
+                Focus = new Terminal.Gui.Attribute(Color.Brown, Color.DarkGray),
+                HotNormal = new Terminal.Gui.Attribute(Color.Brown, Color.Blue),
+                HotFocus = new Terminal.Gui.Attribute(Color.Brown, Color.DarkGray),
                 Disabled = Colors.Base.Disabled
             };
         }
@@ -312,7 +312,7 @@ public class MainWindow : Window
                 var bg = listView.HasFocus
                     ? (listView.ColorScheme?.Focus.Background ?? Color.DarkGray)
                     : (listView.ColorScheme?.Normal.Background ?? Color.Blue);
-                args.RowAttribute = new Terminal.Gui.Attribute(Color.BrightYellow, bg);
+                args.RowAttribute = new Terminal.Gui.Attribute(Color.Brown, bg);
             }
         };
     }
