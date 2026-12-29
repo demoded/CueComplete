@@ -616,3 +616,18 @@
 ### [2026-12-29 13:35] Prepare Release v1.6.2
 - Updated `<Version>` in [`CueComplete.csproj`](file:///D:/git/CueComplete/CueComplete.csproj) from `1.6.1` to `1.6.2`.
 - Created branch `chore/release-1.6.2` with Discogs rate limiting, HTTP 429 retry/backoff, `master_url` year caching, and version bump for PR.
+
+### [2026-12-30 10:55] Always Save `.cue` Files in UTF-8 Encoding
+- Investigated processing of `Mylene Farmer - Live à Bercy` in [`app.log`](file:///D:/git/CueComplete/app.log): Discogs returned valid UTF-8 metadata (`Mylène Farmer` / `Live À Bercy`), but `CueFileWriter.Save` preserved `OriginalEncoding` (`windows-1252`) because `è`, `à`, and `À` are all representable in Windows-1252 and did not trigger `EncoderFallbackException`.
+- Added plan [`plan 20261230T1055.md`](file:///D:/git/CueComplete/.agents/plan%2020261230T1055.md).
+- Updated [`Core/CueFileWriter.cs`](file:///D:/git/CueComplete/Core/CueFileWriter.cs) to always write `.cue` files using `new UTF8Encoding(encoderShouldEmitUTF8Identifier: true)` (UTF-8 with BOM).
+- Added [`CueComplete.Tests/CueFileWriterEncodingTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/CueFileWriterEncodingTests.cs) with 3 tests verifying UTF-8 BOM output for Windows-1252 French text, non-UTF-8 ASCII-only input, and round-trip parsing with untouched `.bak` backup.
+- Verified all 230 unit tests pass via `dotnet test --nologo` (0 failed, 0 skipped).
+
+### [2026-12-30 11:42] Build and Publish Single-File Release
+- Built Release configuration via `dotnet build -c Release --nologo` (0 warnings, 0 errors).
+- Published single-file self-contained `win-x64` executable (81,640,277 bytes / ~77.9 MB) via `dotnet publish -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true --nologo` to [`bin/Release/net11.0/win-x64/publish/CueComplete.exe`](file:///D:/git/CueComplete/bin/Release/net11.0/win-x64/publish/CueComplete.exe).
+
+### [2026-12-30 11:54] Prepare Release v1.6.3
+- Updated `<Version>` in [`CueComplete.csproj`](file:///D:/git/CueComplete/CueComplete.csproj) from `1.6.2` to `1.6.3`.
+- Created branch `chore/release-1.6.3` with the UTF-8 `.cue` saving fix, encoding tests, and version bump for PR.
