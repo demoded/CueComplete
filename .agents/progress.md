@@ -597,3 +597,22 @@
 ### [2026-12-29 11:35] Prepare Release v1.6.1
 - Updated `<Version>` in [`CueComplete.csproj`](file:///D:/git/CueComplete/CueComplete.csproj) from `1.6.0` to `1.6.1`.
 - Created branch `chore/release-1.6.1` with the Discogs `Label`/`CatalogNumber` fix, `Color.Brown` selected-row color tweak, and version bump for PR.
+
+### [2026-12-29 12:32] Add Discogs Rate Limiting, HTTP 429 Retry, and Master URL Caching
+- Added plan [`plan 20261229T1229.md`](file:///D:/git/CueComplete/.agents/plan%2020261229T1229.md).
+- Updated [`Core/Metadata/DiscogsProvider.cs`](file:///D:/git/CueComplete/Core/Metadata/DiscogsProvider.cs):
+  - Added `RateLimiterState` (`SemaphoreSlim(1, 1)`, `LastCompletedUtc`, `NextAllowedUtc`) shared across `DiscogsProvider` instances by default with `DefaultMinRequestInterval = 1050ms` (~57 req/min), `DefaultMaxRetries = 3`, `DefaultMaxRetryDelay = 60s`, and `LowRemainingCooldown = 2s`.
+  - Added `internal` constructor accepting injectable rate limiter, timing, retry, delay, and clock dependencies for deterministic testing.
+  - Added `SendWithRateLimitAndRetryAsync` (serializing requests, honoring `NextAllowedUtc`, retrying HTTP `429 TooManyRequests` with `Retry-After` or exponential backoff, pausing when `X-Discogs-Ratelimit-Remaining <= 0`, and creating fresh `HttpRequestMessage` instances per attempt).
+  - Routed search, release, and `master_url` HTTP calls through `SendWithRateLimitAndRetryAsync` with `using` response disposal.
+  - Added `_masterYearCache` (`ConcurrentDictionary<string, string?>`) to avoid refetching shared `master_url` endpoints (e.g. `masters/50067` was fetched 8+ times in `app.log`).
+- Updated [`CueComplete.Tests/DiscogsProviderTests.cs`](file:///D:/git/CueComplete/CueComplete.Tests/DiscogsProviderTests.cs) with 6 new tests covering interval enforcement, 429 exponential backoff with fresh requests, `Retry-After` clamping, max-retry exhaustion, `X-Discogs-Ratelimit-Remaining: 0` cooldown, and `master_url` caching.
+- Verified all 227 unit tests pass via `dotnet test --nologo` (0 failed, 0 skipped).
+
+### [2026-12-29 13:26] Build and Publish Single-File Release
+- Built Release configuration via `dotnet build -c Release` (0 warnings, 0 errors).
+- Published single-file self-contained `win-x64` executable (v1.6.1 + Discogs rate limiter, 81,640,277 bytes / ~77.9 MB) via `dotnet publish -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true` to [`bin/Release/net11.0/win-x64/publish/`](file:///D:/git/CueComplete/bin/Release/net11.0/win-x64/publish/).
+
+### [2026-12-29 13:35] Prepare Release v1.6.2
+- Updated `<Version>` in [`CueComplete.csproj`](file:///D:/git/CueComplete/CueComplete.csproj) from `1.6.1` to `1.6.2`.
+- Created branch `chore/release-1.6.2` with Discogs rate limiting, HTTP 429 retry/backoff, `master_url` year caching, and version bump for PR.
