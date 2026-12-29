@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -10,11 +12,32 @@ public class DiscogsProvider : IMetadataProvider
 {
     public string Name => "Discogs";
 
+    internal static readonly TimeSpan DefaultMinRequestInterval = TimeSpan.FromMilliseconds(1050);
+    internal static readonly TimeSpan DefaultMaxRetryDelay = TimeSpan.FromSeconds(60);
+    internal const int DefaultMaxRetries = 3;
+    internal static readonly TimeSpan LowRemainingCooldown = TimeSpan.FromSeconds(2);
+
+    private static readonly RateLimiterState SharedRateLimiter = new();
+
     private readonly HttpClient _httpClient;
     private readonly string? _discogsKey;
     private readonly string? _discogsSecret;
     private readonly string? _discogsToken;
     private readonly Action<string>? _logCallback;
+    private readonly RateLimiterState _rateLimiter;
+    private readonly TimeSpan _minRequestInterval;
+    private readonly int _maxRetries;
+    private readonly TimeSpan _maxRetryDelay;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
+    private readonly Func<DateTimeOffset> _utcNow;
+    private readonly ConcurrentDictionary<string, string?> _masterYearCache = new(StringComparer.OrdinalIgnoreCase);
+
+    internal sealed class RateLimiterState
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public DateTimeOffset? LastCompletedUtc { get; set; }
+        public DateTimeOffset? NextAllowedUtc { get; set; }
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -22,11 +45,33 @@ public class DiscogsProvider : IMetadataProvider
     };
 
     public DiscogsProvider(string? discogsKey, string? discogsSecret, string? discogsToken, HttpClient? httpClient = null, Action<string>? logCallback = null)
+        : this(discogsKey, discogsSecret, discogsToken, httpClient, logCallback, SharedRateLimiter, DefaultMinRequestInterval, DefaultMaxRetries, DefaultMaxRetryDelay, Task.Delay, () => DateTimeOffset.UtcNow)
+    {
+    }
+
+    internal DiscogsProvider(
+        string? discogsKey,
+        string? discogsSecret,
+        string? discogsToken,
+        HttpClient? httpClient,
+        Action<string>? logCallback,
+        RateLimiterState rateLimiter,
+        TimeSpan minRequestInterval,
+        int maxRetries,
+        TimeSpan maxRetryDelay,
+        Func<TimeSpan, CancellationToken, Task> delayAsync,
+        Func<DateTimeOffset> utcNow)
     {
         _discogsKey = discogsKey;
         _discogsSecret = discogsSecret;
         _discogsToken = discogsToken;
         _logCallback = logCallback;
+        _rateLimiter = rateLimiter;
+        _minRequestInterval = minRequestInterval;
+        _maxRetries = maxRetries;
+        _maxRetryDelay = maxRetryDelay;
+        _delayAsync = delayAsync;
+        _utcNow = utcNow;
 
         if (httpClient != null)
         {
@@ -56,6 +101,134 @@ public class DiscogsProvider : IMetadataProvider
         {
             request.Headers.Add("Authorization", $"Discogs key={_discogsKey}, secret={_discogsSecret}");
         }
+    }
+
+    internal async Task<HttpResponseMessage> SendWithRateLimitAndRetryAsync(
+        string operationName,
+        Func<HttpRequestMessage> requestFactory,
+        CancellationToken cancellationToken = default)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            TimeSpan? backoff = null;
+
+            await _rateLimiter.Gate.WaitAsync(cancellationToken);
+            try
+            {
+                var now = _utcNow();
+                var waitUntil = now;
+
+                if (_rateLimiter.LastCompletedUtc.HasValue)
+                {
+                    var nextFromInterval = _rateLimiter.LastCompletedUtc.Value + _minRequestInterval;
+                    if (nextFromInterval > waitUntil)
+                        waitUntil = nextFromInterval;
+                }
+
+                if (_rateLimiter.NextAllowedUtc.HasValue && _rateLimiter.NextAllowedUtc.Value > waitUntil)
+                {
+                    waitUntil = _rateLimiter.NextAllowedUtc.Value;
+                }
+
+                var remainingWait = waitUntil - now;
+                if (remainingWait > TimeSpan.Zero)
+                {
+                    await _delayAsync(remainingWait, cancellationToken);
+                }
+
+                using var request = requestFactory();
+                AddAuthHeader(request);
+
+                var response = await _httpClient.SendAsync(request, cancellationToken);
+                var completedAt = _utcNow();
+                _rateLimiter.LastCompletedUtc = completedAt;
+
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    var retryAfter = ExtractRetryAfter(response.Headers.RetryAfter);
+                    var delay = ComputeRetryDelay(attempt + 1, retryAfter);
+                    var nextAllowed = completedAt + delay;
+                    if (!_rateLimiter.NextAllowedUtc.HasValue || nextAllowed > _rateLimiter.NextAllowedUtc.Value)
+                        _rateLimiter.NextAllowedUtc = nextAllowed;
+
+                    if (attempt < _maxRetries)
+                    {
+                        response.Dispose();
+                        backoff = delay;
+                    }
+                    else
+                    {
+                        return response;
+                    }
+                }
+                else
+                {
+                    if (TryGetRemainingRateLimit(response.Headers, out int remaining) && remaining <= 0)
+                    {
+                        var cooldown = LowRemainingCooldown > _minRequestInterval ? LowRemainingCooldown : _minRequestInterval;
+                        var nextAllowed = completedAt + cooldown;
+                        if (!_rateLimiter.NextAllowedUtc.HasValue || nextAllowed > _rateLimiter.NextAllowedUtc.Value)
+                            _rateLimiter.NextAllowedUtc = nextAllowed;
+                    }
+
+                    return response;
+                }
+            }
+            finally
+            {
+                _rateLimiter.Gate.Release();
+            }
+
+            if (backoff.HasValue)
+            {
+                Log($"Discogs {operationName} returned HTTP 429; retrying in {backoff.Value.TotalSeconds:0.#}s (attempt {attempt + 1}/{_maxRetries})...");
+                await _delayAsync(backoff.Value, cancellationToken);
+            }
+        }
+    }
+
+    internal TimeSpan ComputeRetryDelay(int retryNumber, TimeSpan? retryAfter)
+    {
+        TimeSpan delay = retryAfter.HasValue && retryAfter.Value > TimeSpan.Zero
+            ? retryAfter.Value
+            : TimeSpan.FromSeconds(Math.Pow(2, retryNumber));
+
+        if (delay < _minRequestInterval)
+            delay = _minRequestInterval;
+        if (delay > _maxRetryDelay)
+            delay = _maxRetryDelay;
+
+        return delay;
+    }
+
+    internal TimeSpan? ExtractRetryAfter(RetryConditionHeaderValue? header)
+    {
+        if (header == null)
+            return null;
+
+        if (header.Delta.HasValue)
+            return header.Delta.Value > TimeSpan.Zero ? header.Delta.Value : null;
+
+        if (header.Date.HasValue)
+        {
+            var delta = header.Date.Value - _utcNow();
+            return delta > TimeSpan.Zero ? delta : null;
+        }
+
+        return null;
+    }
+
+    private static bool TryGetRemainingRateLimit(HttpResponseHeaders headers, out int remaining)
+    {
+        if (headers.TryGetValues("X-Discogs-Ratelimit-Remaining", out var values))
+        {
+            var first = values.FirstOrDefault();
+            if (int.TryParse(first, out remaining))
+                return true;
+        }
+
+        remaining = -1;
+        return false;
     }
 
     public async Task<List<CueData>> SearchAsync(CueData sourceData)
@@ -167,10 +340,7 @@ public class DiscogsProvider : IMetadataProvider
         var url = $"https://api.discogs.com/database/search?{paramName}={HttpUtility.UrlEncode(query)}&type=release";
         Log($"Discogs query URL: {url}");
 
-        var request = new HttpRequestMessage(HttpMethod.Get, url);
-        AddAuthHeader(request);
-
-        var response = await _httpClient.SendAsync(request);
+        using var response = await SendWithRateLimitAndRetryAsync($"search ({paramName}={query})", () => new HttpRequestMessage(HttpMethod.Get, url));
         if (!response.IsSuccessStatusCode)
         {
             Log($"Discogs HTTP request failed with status: {response.StatusCode}");
@@ -324,10 +494,7 @@ public class DiscogsProvider : IMetadataProvider
 
         try
         {
-            var request = new HttpRequestMessage(HttpMethod.Get, url);
-            AddAuthHeader(request);
-
-            var response = await _httpClient.SendAsync(request);
+            using var response = await SendWithRateLimitAndRetryAsync(url, () => new HttpRequestMessage(HttpMethod.Get, url));
             if (!response.IsSuccessStatusCode) return;
 
             var json = await response.Content.ReadAsStringAsync();
@@ -368,26 +535,35 @@ public class DiscogsProvider : IMetadataProvider
             if (!string.IsNullOrWhiteSpace(releaseObj.MasterUrl))
             {
                 string mUrl = releaseObj.MasterUrl;
-                try
+                if (_masterYearCache.TryGetValue(mUrl, out var cachedYear))
                 {
-                    var mReq = new HttpRequestMessage(HttpMethod.Get, mUrl);
-                    AddAuthHeader(mReq);
-
-                    var mRes = await _httpClient.SendAsync(mReq);
-                    if (mRes.IsSuccessStatusCode)
+                    if (!string.IsNullOrWhiteSpace(cachedYear))
                     {
-                        var mJson = await mRes.Content.ReadAsStringAsync();
-                        Log($"Discogs master API raw response for {mUrl}: {mJson}");
-                        var masterObj = JsonSerializer.Deserialize<DiscogsMasterResponse>(mJson, JsonOptions);
-                        if (masterObj?.Year != null)
-                        {
-                            data.Date = masterObj.Year.ToString();
-                        }
+                        data.Date = cachedYear;
                     }
                 }
-                catch (Exception ex)
+                else
                 {
-                    Log($"Failed to fetch master_url for year: {ex.Message}");
+                    try
+                    {
+                        using var mRes = await SendWithRateLimitAndRetryAsync(mUrl, () => new HttpRequestMessage(HttpMethod.Get, mUrl));
+                        if (mRes.IsSuccessStatusCode)
+                        {
+                            var mJson = await mRes.Content.ReadAsStringAsync();
+                            Log($"Discogs master API raw response for {mUrl}: {mJson}");
+                            var masterObj = JsonSerializer.Deserialize<DiscogsMasterResponse>(mJson, JsonOptions);
+                            var yearStr = masterObj?.Year?.ToString();
+                            _masterYearCache[mUrl] = yearStr;
+                            if (!string.IsNullOrWhiteSpace(yearStr))
+                            {
+                                data.Date = yearStr;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"Failed to fetch master_url for year: {ex.Message}");
+                    }
                 }
             }
 
